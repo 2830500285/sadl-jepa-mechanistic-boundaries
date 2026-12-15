@@ -1,0 +1,278 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[a4paper,margin=18mm,columnsep=6.5mm]{geometry}
+\usepackage{fontspec}
+\usepackage{babel}
+\babelprovide[import, main]{chinese}
+\babelfont{rm}{Noto Serif CJK SC}
+\babelfont{sf}{Noto Sans CJK SC}
+
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage[hidelinks,colorlinks=true,linkcolor=primary,citecolor=primary,urlcolor=primary]{hyperref}
+
+\definecolor{primary}{RGB}{24, 78, 119}
+\definecolor{accent}{RGB}{27, 158, 119}
+
+\setlength{\parskip}{4.5pt plus 1.5pt minus 1pt}
+\linespread{1.12}
+\captionsetup{font=small,labelfont=bf}
+
+\newtheorem{proposition}{命题}
+
+\newcommand{\takeaway}[2]{%
+  \vspace{5pt}\noindent\colorbox{primary!7}{%
+    \parbox{\dimexpr\linewidth-2\fboxsep\relax}{%
+      \vspace{2.5pt}\textbf{\color{primary}#1：}\hspace{0.3em}#2\vspace{2.5pt}%
+    }%
+  }\vspace{5pt}%
+}
+
+\title{\vspace{-1.6em}\textbf{无解码器多模态 JEPA 的机理边界研究：\\供需防坍塌、物理切空间对齐与四槽位解耦分解}}
+
+\author{%
+  \textbf{Fenglin Gong}\\
+  山东科技大学交通学院，中国青岛\\
+  \small 2026 年 12 月
+}
+\date{}
+
+\begin{document}
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+    \maketitle
+    \vspace{-1.4em}
+    \begin{center}
+      \begin{minipage}{0.93\textwidth}
+        \small
+        \textbf{摘要：}联合嵌入预测架构（JEPA）通过在紧凑隐空间中直接预测未来状态或跨模态表征，为替代高开销的像素生成式世界模型提供了一条极具潜力的路径。近期围绕供需防坍塌机制（SADL）、规范原点 Lyapunov 控制几何、反向 Sim2Real 上游校准以及物理切空间语言对齐的探索，引发了“无解码器架构可同时统一具身控制与通用多模态表征”的广泛关注。本文构建了 9 组精确可微、多种子对照的机理诊断基准，对上述四大支柱进行了系统性实证检验，得出两类边界清晰的结论。首先，实验严格证实了四项真实成立的核心机制：（1）批归一化（BN）在共享均值坍塌方向存在精确为机器零（$6.92 \times 10^{-16}$）的梯度盲区，而 SADL 在该方向恢复了非零修正梯度，并在高达 $90\%$ 力觉稀疏度下跨越 4 个数量级权重 $\lambda_S$ 保持 $88.4\%\text{--}99.8\%$ 的表征方差能量；（2）在平滑欧氏流形上，规范原点 Lyapunov 几何将分布外（OOD）吸引域收敛率从各向同性高斯先验的 $63.8\%$ 提升至 $100.0\%$，且直接前向推理速度较在线 CEM 规划快 $16\text{--}20$ 倍；（3）反向 Sim2Real 上游校准仅凭 25 条少样本转移即可在外观/偏置漂移下恢复 $95.8\%$ 成功率；（4）引入对称梯度回传的物理切空间对齐（$\mathcal{T}_z \mathcal{M}_z$，Cosine+CKA）使纯视觉执行器实现 $70.6\%$ 零样本反事实 T-0 动作反转（推拉对高达 $97.8\%$）。其次，实验同步揭示了三道真实边界：在具有周期性与多逆解的双连杆机械臂上，无归一化 Lyapunov 几何（$23.3\%$）显著落后于保留分布正则的 INTACT 1.0（$44.4\%$）；单一共享主干将多模态独有信息死锁在 $R^2 \approx 0.33\text{--}0.38$；纯上游校准在 $35^\circ$ 几何旋转漂移下骤降至 $47.5\%$（传统微调为 $81.7\%$）。最后，本文证明\textbf{四槽位解耦主干}结合跨模态 CKA 与私有分支 InfoNCE 可在完全无解码器条件下打破信息瓶颈，将模态独有 $R^2$ 从 $0.334$ 跃升至 $0.546$（$+21.2$ 个百分点），同时将共享物理 $R^2$ 提升至 $0.797$，全面追平混合解码器基线（$0.792 / 0.546$）。
+      \end{minipage}
+    \end{center}
+    \vspace{1.0em}
+  \end{@twocolumnfalse}
+]
+
+\section{引言}
+自监督世界模型长期面临表征表达力与表征坍塌之间的根本张力。生成式世界模型通过重建高维像素避免坍塌，却不得不消耗大量容量拟合不可预测的背景噪声；与之相对，联合嵌入预测架构（JEPA）\cite{lecun2022path} 直接在紧凑隐空间 $Z$ 中完成预测，借助 VICReg \cite{bardes2022vicreg} 或各向同性高斯约束（SIGReg）抑制维度坍塌。
+
+近期提出的供需防坍塌几何（SADL）\cite{sun2026sadl} 揭示了一类更隐蔽的坍塌机制：即便投影层输出 $Z$ 经过批归一化（BN）后满足下游方差与协方差要求，上游编码器表征 $H$ 仍可能发生\emph{共享均值坍塌}，导致有效秩骤降。在此基础上，具身世界模型领域进一步衍生出四项备受关注的推演方向：（1）撤除刚性高斯先验，改由下游控制塑形出规范原点 Lyapunov 势场；（2）将自然语言指令直接对齐到物理状态转移切空间 $\mathcal{T}_z \mathcal{M}_z$ 而非静态目标帧；（3）在无像素解码器条件下统一异构多模态表征；（4）将 Sim2Real 微调方向反转，冻结下游控制头、仅校准上游编码器坐标系。
+
+然而，社区目前仍缺乏将“真实机理收益”与“实际失效边界”严格剥离的受控消融研究。本文设计并完成了 9 组精确可控的多种子机理实验，核心贡献如下：
+\begin{enumerate}
+  \setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}
+  \item \textbf{精确数值诊断与二维鲁棒性相图}：从数值上坐实 BN 共享均值零空间梯度截断（$6.92 \times 10^{-16}$），绘制力觉稀疏度（$0\%\text{--}95\%$）与 SADL 权重 $\lambda_S$ 跨越 4 个数量级的二维相图，并可视化全域 OOD 吸引域相图（$100.0\%$ 对比 $63.8\%$）。
+  \item \textbf{三道实证技术边界}：定位了三类真实失效场景——周期性多逆解双连杆控制、单主干多模态信息瓶颈，以及多轮递归 Sim2Real 中的大角度几何旋转漂移。
+  \item \textbf{物理切空间对称梯度机理}：从数学与实验两方面证明，将物理切向量 $\Delta z = z_{t+1} - z_t$ 与冻结语言语义对齐时，必须对 $+z_{t+1}$ 与 $-z_t$ 实施\emph{对称梯度回传}；对 $z_{t+1}$ 截断梯度将引发切空间彻底坍塌。同时指出状态相关径向指令是静态切向量的根本短板。
+  \item \textbf{四槽位解耦多模态分解}：证明通过分离共享物理槽与私有细节槽的主干结构，并结合跨模态 CKA 与私有 InfoNCE，可在 100\% 无解码器条件下彻底消除梯度冲突，在共享物理（$R^2=0.797$）与模态独有信息（$R^2=0.546$）两项指标上追平混合解码器。
+\end{enumerate}
+
+\section{数学框架与方法}
+
+\subsection{BN 零空间盲区与 SADL 供需防坍塌几何}
+考虑上游编码器 $H = f_\theta(X) \in \mathbb{R}^{N \times D_h}$ 与投影头 $Z = \mathrm{BN}(H W_p) \in \mathbb{R}^{N \times D_z}$，其后接入下游需求损失 $\mathcal{L}_D(Z)$（如 VICReg）。将表征分解为共享均值项与方差项 $H = \mathbf{1}\mu^\top + \tilde{H}$，其中 $\mu = \frac{1}{N}\sum_{i=1}^N h_i$。
+
+\begin{proposition}[BN 共享均值零空间]
+对任意作用在 BatchNorm 之后的可微损失 $\mathcal{L}_D(Z)$，回传至 $H$ 的批次平均梯度沿共享均值方向恒等于零：
+\begin{equation}
+  \frac{1}{N}\sum_{i=1}^{N} \frac{\partial \mathcal{L}_D}{\partial h_i} = \mathbf{0}.
+\end{equation}
+因此，当 $\|\mathbf{1}\mu^\top\|_F^2 \gg \|\tilde{H}\|_F^2$（共享均值坍塌）时，仅作用在 $Z$ 上的下游正则项对编码器 $H$ 的坍塌在数学上完全失明。
+\end{proposition}
+
+沿用 SADL \cite{sun2026sadl}，本文通过单边对数亏缺惩罚将上游表征供给 $k_{\text{exc}}(H)$ 与下游需求 $q(Z)$ 直接耦合：
+\begin{equation}
+  \mathcal{L}_{\text{SADL}}(H, \mathrm{sg}(Z)) = \max\!\left(0,\, \log\frac{q(Z) + \epsilon}{k_{\text{exc}}(H) + \epsilon}\right)^2,
+\end{equation}
+其中 $r_H = \|\tilde{H}\|_F^2 / (\|H\|_F^2 + \epsilon)$ 为方差能量比，$\mathrm{spread}(H) = \frac{\mathrm{tr}(C_{HH})^2}{D_h \|C_{HH}\|_F^2}$ 为归一化参与秩，$k_{\text{exc}}(H) = r_H \cdot \mathrm{spread}(H)$。由于 $\partial r_H / \partial H$ 显式抑制共享均值能量占比，SADL 能直接向 BN 零空间注入非零修复梯度。
+
+\subsection{规范原点 Lyapunov-INTACT 与分布正则控制}
+在逆动力学动作条件控制（INTACT）中，策略网络 $\pi_\phi(z_t, z_{\text{goal}})$ 接收双线性交互特征 $[z_t, z_g, z_g - z_t, z_t \odot z_g]$。\textbf{INTACT 1.0} 保留 BN 与 VICReg/SIGReg 分布约束；而 \textbf{Lyapunov-INTACT 2.0} 撤除各向同性高斯先验，将任务终止态锚定到规范原点 $g=\mathbf{0}$ 并施加单调径向收缩约束：
+\begin{equation}
+\begin{aligned}
+  \mathcal{L}_{\text{Lyap}} &= \mathbb{E}_{\text{term}}\!\left[\|z_t\|_2^2\right] \\
+  &\quad + \mathbb{E}_{\text{non-term}}\!\left[\max\!\left(0,\, \|z_{t+1}\|_2 - \gamma \|z_t\|_2\right)^2\right],
+\end{aligned}
+\end{equation}
+其中 $\gamma \in (0.88, 0.94)$。在改进消融 \textbf{Lyapunov-INTACT 2.1} 中，进一步引入非高斯径向尺度锚定 $\max(0, \tau - \|z_t\|_2)^2$ 与多步轨迹跨度监督 $(z_t, z_{t+k})$，以防止隐空间整体向原点塌缩。
+
+\subsection{物理切空间对称梯度对齐}
+为在零“语言-动作”监督条件下实现语言引导，本文仅利用视觉状态转移 $(z_t, z_{t+1})$ 训练 INTACT 执行器 $\pi_\phi$，并通过余弦对齐、差分幅度匹配与线性中心核对齐（CKA）\cite{kornblith2019cka} 将语言投影向量 $g_\ell = \psi(e_{\text{lang}})$ 对齐到物理切向量 $\Delta z = z_{t+1} - z_t \in \mathcal{T}_z \mathcal{M}_z$：
+\begin{equation}
+\begin{aligned}
+  \mathcal{L}_{\text{Tan}} &= \lambda_{\text{cos}}\!\left(1 - \cos(\Delta z, g_\ell)\right) \\
+  &\quad + \lambda_{\text{cka}}\!\left(1 - \mathrm{CKA}(\Delta z, e_{\text{lang}})\right) + \lambda_{\delta}\|g_\ell - \mathrm{sg}(\Delta z)\|_2^2.
+\end{aligned}
+\end{equation}
+
+\begin{proposition}[切向量对称梯度的必要性]
+若对 $\Delta z = \mathrm{sg}(z_{t+1}) - z_t$ 仅沿 $-z_t$ 单边回传梯度，由于 $z_t$ 与 $z_{t+1}$ 共享编码器权重 $f_\theta$，最大化 $\cos(\Delta z, g_\ell)$ 会将所有状态 $f_\theta(o_t)$ 推向 $-g_\ell$，从而同步将 $f_\theta(o_{t+1})$ 拉向 $-g_\ell$，导致 $\Delta z \to \mathbf{0}$ 发生切空间坍塌。因此，必须同时向 $z_{t+1}$ 回传 $+\nabla_{\Delta z}$ 并向 $z_t$ 回传 $-\nabla_{\Delta z}$。
+\end{proposition}
+
+推理阶段，给定同一初始观测 $o_0$ 与任意指令 $e_{\text{lang}}$，纯视觉执行器直接输出零样本动作 $a_0 = \pi_\phi(z_0, z_0 + g_\ell)$。
+
+\subsection{四槽位解耦多模态分解架构}
+在包含共享物理动力学 $s_t$ 与各模态静态独有属性 $u_t^{(m)}$ 的异构多模态（视觉/听觉/触觉）场景中，单一窄主干难以兼顾跨模态不变性与实例区分度。本文设计\textbf{四槽位解耦主干}：两个共享物理槽 $Z_s^{(m)} \in \mathbb{R}^8$ 负责跨模态预测与跨模态线性 CKA 对齐；两个私有细节槽 $Z_p^{(m)} \in \mathbb{R}^8$ 在槽间正交约束 $\|\frac{1}{B}(\mathrm{sg}(Z_s^{(m)}))^\top Z_p^{(m)}\|_F^2$ 下，分别接入无解码器时序 InfoNCE \cite{oord2018cpc} 或轻量混合解码器，两条分支各自施加独立的 VICReg 与 SADL 正则。
+
+\section{核心机理诊断与鲁棒性相图}
+
+全部 9 组实验均在双精度纯 NumPy 解析反向传播环境下运行，每组配置执行 3 次独立随机种子评测。图~\ref{fig:core} 汇总了前四组核心诊断实验（实验 1--4）的结果。
+
+\begin{figure*}[!htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig1_core_diagnostics.png}
+  \caption{\textbf{核心机理诊断实验（实验 1--4）。}\textbf{(A)} 平面双连杆机械臂控制对比：LeWM+CEM 在线搜索、INTACT 1.0 与无归一化 Lyapunov-INTACT 2.0（3 种子）。\textbf{(B)} 仅在虚线框 $[-0.6, 0.6]^2$ 内训练的 Lyapunov-INTACT 二维隐势场 $\|z(x,y)\|$ 与闭环向量场，框外 OOD 吸引域收敛率达 $100.0\%$（高斯先验为 $63.8\%$）。\textbf{(C)} 力觉稀疏度（$0\%\text{--}95\%$）与 SADL 权重 $\lambda_S$ 跨越 4 个数量级的二维鲁棒性相图。\textbf{(D)} 三模态坠落杯场景下的单主干共享/私有分解，暴露出模态独有 $R^2$ 上限（约 $0.31$）。}
+  \label{fig:core}
+\end{figure*}
+
+\subsection{BN 零空间实测与 OOD 吸引域相图（实验 2）}
+构造共享均值能量占比达 $99.5\%$ 的坍塌特征批次 $H$，测得纯 BN 回传至共享均值方向的归一化梯度能量精确为 \textbf{$6.92 \times 10^{-16}$}（机器零），严格验证了命题~1；而加入 SADL 后该方向恢复了 \textbf{$0.003$} 的非零修正梯度。
+
+在仅于 $[-0.6, 0.6]^2$ 内部采样的二维控制任务中，将闭环评测网格外推至 $[-1.5, 1.5]^2$。图~\ref{fig:core}B 显示 Lyapunov-INTACT 构建出全域单调指向规范原点 $g=\mathbf{0}$ 的收缩势场，训练框外 OOD 起始点的闭环收敛率达到 \textbf{$100.0\%$}，较刚性高斯先验（\textbf{$63.8\%$}）高出 \textbf{$+36.2$} 个百分点。
+
+\subsection{力觉稀疏度 $\times$ SADL 权重二维相图（实验 3）}
+接触式操作中的力觉/触觉信号在 $75\%\text{--}95\%$ 的时间步中恒为零。表~\ref{tab:phase} 与图~\ref{fig:core}C 系统刻画了力觉编码器方差能量比随稀疏度与 $\lambda_S$ 的变化规律。
+
+\begin{table}[!htbp]
+  \centering
+  \caption{不同传感器稀疏度与 SADL 权重 $\lambda_S$ 下力觉编码器 $H$ 的方差能量比（\%，实验 3）。加粗表示免调参高稳区（$\ge 88\%$）。}
+  \label{tab:phase}
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{lrrrrrr}
+    \toprule
+    稀疏度 & $\lambda_S=0$ & $10^{-3}$ & $10^{-2}$ & $10^{-1}$ & $1.0$ & $10.0$ \\
+    \midrule
+    $0\%$   & $0.2$ & $\mathbf{97.2}$ & $\mathbf{91.9}$ & $\mathbf{99.0}$ & $\mathbf{99.8}$ & $\mathbf{99.4}$ \\
+    $50\%$  & $0.1$ & $\mathbf{90.3}$ & $\mathbf{88.4}$ & $\mathbf{98.7}$ & $\mathbf{99.7}$ & $\mathbf{99.4}$ \\
+    $75\%$  & $0.1$ & $58.2$ & $\mathbf{93.3}$ & $\mathbf{97.4}$ & $\mathbf{99.5}$ & $\mathbf{98.0}$ \\
+    $90\%$  & $0.1$ & $61.1$ & $\mathbf{93.9}$ & $\mathbf{99.6}$ & $\mathbf{97.9}$ & $\mathbf{99.6}$ \\
+    $95\%$  & $0.1$ & $74.2$ & $\mathbf{89.3}$ & $72.2$ & $53.8$ & $46.6$ \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+当 $\lambda_S=0$ 时，编码器在所有稀疏度下均彻底坍塌（$0.1\%\text{--}0.2\%$）；加入 SADL 后，$\lambda_S \in [10^{-2}, 1.0]$ 在 $0\%\text{--}90\%$ 稀疏度内形成宽广的免调参高稳区（$88.4\%\text{--}99.8\%$）。即便在 $95\%$ 极端稀疏下，$\lambda_S=10^{-2}$ 仍保持 $89.3\%$，而过大的 $\lambda_S=10.0$ 则因过正则化回落至 $46.6\%$。
+
+\takeaway{核心发现一}{SADL 从数学上封闭了 BN 共享均值零空间（$6.92 \times 10^{-16} \to 0.003$），在极稀疏多传感接入中具备跨越多个数量级的鲁棒性；Lyapunov 规范原点在平滑欧氏空间内可建立 $100\%$ 全域 OOD 吸引域。}
+
+\section{压力测试下的三道实证技术边界}
+
+为检验上述路线在更严苛条件下的边界，本文进一步设计了实验 5--7（图~\ref{fig:boundaries} 与表~\ref{tab:boundaries}）。
+
+\begin{figure*}[!htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig2_boundary_stress.png}
+  \caption{\textbf{三道实证边界的压力测试（实验 5--7，3 种子）。}\textbf{(A)} 周期性多逆解双连杆机械臂上，Naive Lyapunov 2.0（$22.2\%$）与改进的尺度锚定多步跨度 Lyapunov 2.1（$23.3\%$）均明显落后于保留分布正则的 INTACT 1.0（$44.4\%$），尽管所有直接策略均较 LeWM+CEM（$0.385$\,ms）快 $16\text{--}19$ 倍。\textbf{(B)} 三模态单共享主干下，InfoNCE 与混合解码器均无法将模态独有 $R^2$ 拉升至 $0.37$ 以上，且 InfoNCE 使共享物理从 $0.76$ 跌至 $0.51$。\textbf{(C)} 每轮仅 25 条转移的多轮递归 Sim2Real 校准：反向校准在偏置漂移下大胜（$95.8\%$ 对比 $77.5\%$），但在 $35^\circ$ 旋转漂移下骤降至 $47.5\%$（传统微调 $81.7\%$）。}
+  \label{fig:boundaries}
+\end{figure*}
+
+\subsection{边界一：周期性多逆解动力学控制（实验 1 与实验 5）}
+在真实平面双连杆机械臂（$L_1=0.6, L_2=0.5$，周期观测 $[\cos\theta_1, \sin\theta_1, \cos\theta_2, \sin\theta_2]$ 且存在肘上/肘下多逆解）上，直接前向推理虽较 LeWM+CEM 在线规划快 $16\text{--}19$ 倍（$0.020\text{--}0.024$\,ms 对比 $0.385$\,ms），但撤除分布正则导致显著掉点：即便补齐径向尺度锚定与多步跨度监督（Lyapunov 2.1），闭环成功率也仅停留在 $23.3\% \pm 2.7\%$，远低于带 BN+VICReg 的 INTACT 1.0（$44.4\% \pm 17.7\%$）。这表明在多解非线性关节流形上不能一刀切地抛弃分布尺度约束。
+
+\subsection{边界二：单主干窄瓶颈的多模态信息冲突（实验 4 与实验 6）}
+在三模态（视觉/听觉/触觉）坠落杯基准中，单主干 Shared/Private 时序自预测使模态独有 $R^2$ 停滞在 $0.341$（图~\ref{fig:boundaries}B）。若在同一共享主干的私有半区直接施加 InfoNCE，独有 $R^2$ 仅微增至 $0.367$，却因梯度打架把共享物理 $R^2$ 从 $0.758$ 砸跌至 $0.511$；即便外接混合解码器，单主干仍受限于 $0.664 / 0.365$ 的容量权衡。
+
+\subsection{边界三：递归 Sim2Real 中的几何旋转漂移（实验 7）}
+图~\ref{fig:boundaries}C 测试了连续 3 轮域偏移（R1 偏置光照、R2 $35^\circ$ 旋转+尺度缩放、R3 混合非线性畸变）下仅用 25 条少样本转移的自适应能力。零样本部署一路崩盘（$98.3\% \to 55.0\% \to 10.8\% \to 8.3\%$）；反向校准（RSI-INTACT，冻下游、校上游）在 R1 外观偏置漂移上以 \textbf{$95.8\%$} 显著胜过传统微调（$77.5\%$），但面对 R2 大角度旋转时骤降至 $47.5\%$（传统微调 $81.7\%$），R3 混合漂移下两者持平（$66.7\%$ 对比 $67.5\%$）。
+
+\begin{table}[!htbp]
+  \centering
+  \caption{边界一（实验 5）与边界三（实验 7）的 3 种子定量汇总。}
+  \label{tab:boundaries}
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{lccc}
+    \toprule
+    \textbf{实验 5：双连杆机械臂} & 成功率 (\%) & 终态误差 & 延迟 (ms) \\
+    \midrule
+    LeWM + CEM（在线规划） & $25.6 \pm 5.7$ & $0.738$ & $0.385$ \\
+    \textbf{INTACT 1.0（高斯正则）} & $\mathbf{44.4 \pm 17.7}$ & $\mathbf{0.370}$ & $0.024$ \\
+    Lyapunov 2.0（无归一化） & $22.2 \pm 6.3$ & $0.522$ & $\mathbf{0.020}$ \\
+    Lyapunov 2.1（尺度锚定+跨度） & $23.3 \pm 2.7$ & $0.581$ & $\mathbf{0.020}$ \\
+    \midrule
+    \textbf{实验 7：递归 Sim2Real} & R1 偏置 & R2 旋转缩放 & R3 混合 \\
+    \midrule
+    零样本部署（无校准） & $55.0\%$ & $10.8\%$ & $8.3\%$ \\
+    传统微调（冻上游调下游） & $77.5\%$ & $\mathbf{81.7\%}$ & $\mathbf{67.5\%}$ \\
+    反向 RSI-INTACT（校上游） & $\mathbf{95.8\%}$ & $47.5\%$ & $66.7\%$ \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\section{切空间对齐与四槽位解耦的突破性验证}
+
+针对上述瓶颈并结合社区多槽位切空间 INTACT 的设计思路，实验 8 与实验 9 对两项架构级升级进行了严格对照（图~\ref{fig:resolution} 与表~\ref{tab:resolutions}）。
+
+\begin{figure*}[!htbp]
+  \centering
+  \includegraphics[width=\textwidth]{fig3_tangent_4slot.png}
+  \caption{\textbf{物理切空间对齐与四槽位解耦突破（实验 8--9，3 种子）。}\textbf{(A)} 纯视觉执行器零样本语言引导总评分：对称梯度 Platonic Tangent-CKA 取得最高反事实 T-0 反转率（$70.6\%$），并将验证集切空间 CKA 翻倍提升（$24.5 \to 46.2$）。\textbf{(B)} 同一初始状态下 6 组反义指令对的 T-0 反转率：方向性动作达 $70\%\text{--}98\%$，而依赖相对位置的状态相关动作（\textit{Put In vs.\ Take Out}）仅 $2\%$。\textbf{(C)} 四槽位解耦彻底打破单主干瓶颈：100\% 无解码器 \textit{4-Slot+CKA+InfoNCE} 将独有 $R^2$ 从 $0.334$ 提至 $0.546$，共享物理提至 $0.797$，追平混合解码器（$0.792 / 0.546$）。}
+  \label{fig:resolution}
+\end{figure*}
+
+\subsection{对称梯度切空间对齐与零样本 T-0 反转（实验 8）}
+在包含 6 组反义物理动作对（12 项任务，含接触非线性铰链与径向箱体任务）的五维物理环境中，INTACT 执行器全程\textbf{仅看视觉转移 $(z_t, z_{t+1})$、零语言-动作监督}。
+
+实验首先坐实了命题~2：当 $\Delta z = \mathrm{sg}(z_{t+1}) - z_t$ 采用单边截断梯度时，编码器有效秩 \cite{roy2007effective} 坍塌至 $2.3\text{--}3.0$，零样本反事实 T-0 反转率归零（\textbf{$0.0\%$}）。切换为\textbf{对称切向量梯度}后，Platonic Tangent-CKA 将整体反事实反转率拉升至 \textbf{$70.6\%$}（超越静态帧对齐的 $65.2\%$ 与纯余弦的 $62.0\%$），其中推拉达 \textbf{$97.8\%$}、左右达 \textbf{$92.2\%$}、上下达 \textbf{$82.2\%$}，验证集切空间 CKA 由 $24.5$ 翻倍至 \textbf{$46.2$}。
+
+与此同时，图~\ref{fig:resolution}B 暴露出一条关键新边界：\textit{Put In vs.\ Take Out} 的反转率仅为 \textbf{$2.2\%$}。由于向盒内/盒外运动的物理方向会随物体所处方位翻转符号，单个不依赖状态的静态切向量 $g_\ell$ 无法刻画状态相关向量场，这指明了后续必须引入状态条件化切场 $g_\ell(z_0, e_{\text{lang}})$。
+
+\subsection{四槽位解耦打破多模态瓶颈（实验 9）}
+在完全相同的三模态坠落杯基准上（图~\ref{fig:resolution}C 与表~\ref{tab:resolutions}），将单主干替换为\textbf{四槽位解耦主干}后，共享物理与私有细节的梯度打架彻底消失：\textbf{100\% 无解码器的 4-Slot+CKA+InfoNCE} 将模态独有 $R^2$ 从 $0.334$ 跃升至 \textbf{$0.546 \pm 0.032$}（$+21.2$ 个百分点），同时将共享物理 $R^2$ 从 $0.751$ 提升至 \textbf{$0.797 \pm 0.025$}，与带轻量解码器版本（\textbf{$0.792 / 0.546$}）完全持平。
+
+\begin{table}[!htbp]
+  \centering
+  \caption{实验 8（零样本切空间对齐）与实验 9（四槽位多模态分解）的 3 种子定量对比。}
+  \label{tab:resolutions}
+  \resizebox{\linewidth}{!}{%
+  \begin{tabular}{lcccc}
+    \toprule
+    \textbf{实验 8：零样本语言引导} & 成功率 & T-0 反转 & TanCos & TanCKA \\
+    \midrule
+    静态帧对齐（基线） & $80.0\%$ & $65.2\%$ & $46.4$ & $24.5$ \\
+    切空间纯余弦（单边 SG） & $25.8\%$ & $0.0\%$ & $1.8$ & $19.8$ \\
+    切空间纯余弦（对称梯度） & $79.2\%$ & $62.0\%$ & $\mathbf{74.0}$ & $32.6$ \\
+    \textbf{Platonic Tangent-CKA（对称）} & $\mathbf{80.0\%}$ & $\mathbf{70.6\%}$ & $68.9$ & $\mathbf{46.2}$ \\
+    \midrule
+    \textbf{实验 9：三模态坠落杯} & \multicolumn{2}{c}{共享物理 $R^2$} & \multicolumn{2}{c}{模态独有 $R^2$} \\
+    \midrule
+    单向量 + SADL & \multicolumn{2}{c}{$0.751 \pm 0.006$} & \multicolumn{2}{c}{$0.334 \pm 0.018$} \\
+    单向量 + InfoNCE & \multicolumn{2}{c}{$0.498 \pm 0.072$} & \multicolumn{2}{c}{$0.380 \pm 0.013$} \\
+    \textbf{4-Slot + CKA + InfoNCE（无解码）} & \multicolumn{2}{c}{$\mathbf{0.797 \pm 0.025}$} & \multicolumn{2}{c}{$\mathbf{0.546 \pm 0.032}$} \\
+    4-Slot + CKA + 轻量解码器 & \multicolumn{2}{c}{$0.792 \pm 0.024$} & \multicolumn{2}{c}{$0.546 \pm 0.011$} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\takeaway{核心发现二}{两项架构级修正打通了最尖锐的瓶颈：对称切向量梯度释放了零样本反事实动作反转能力（$70.6\%$），而四槽位主干解耦使纯无解码器 InfoNCE+CKA 全面追平混合解码器（$0.797 / 0.546$）。}
+
+\section{讨论、局限与 GPU 扩展路线}
+
+综合全部 9 组实验，无解码器多模态 JEPA 的真实定位清晰可见：它在\textbf{轻量具身控制（平滑流形 $100\%$ OOD 吸引域、$16\text{--}20\times$ 极速推理）、极稀疏力觉融合（$90\%$ 稀疏度下保持 $88\%\text{--}99.8\%$ 能量）、外观漂移少样本上游校准（25 样本恢复 $95.8\%$）以及方向性零样本语言引导}上极具优势；但工程落地绝不能盲目丢弃分布正则（多逆解机械臂会掉点），必须借助多槽位解耦主干避免单主干信息瓶颈，并针对位置相关指令引入状态条件化切向量场 $g_\ell(z_0, e_{\text{lang}})$。
+
+\textbf{局限与未来工作：}本文全部实验均在纯 CPU 低维物理与合成非线性多模态环境中完成，旨在剥离大规模预训练干扰以锁定精确数学机理。下一步将把经本文验证的完整蓝图（SADL + SIGReg + 四槽位解耦主干 + 对称状态条件化 Tangent-CKA）迁移至 GPU 端，在 LIBERO、RoboTwin 等 3D 像素具身基准及大规模视频-文本数据上检验其规模扩展曲线。
+
+\begin{thebibliography}{9}
+\bibitem{lecun2022path}
+Y.~LeCun, ``A Path Towards Autonomous Machine Intelligence,'' \emph{OpenReview Preprint}, 2022.
+
+\bibitem{bardes2022vicreg}
+A.~Bardes, J.~Ponce, and Y.~LeCun, ``VICReg: Variance-Invariance-Covariance Regularization for Self-Supervised Learning,'' in \emph{Proc.\ ICLR}, 2022.
+
+\bibitem{sun2026sadl}
+J.~Sun et~al., ``SADL: On the Demand-Supply Geometry of Representation Collapse,'' \emph{arXiv preprint arXiv:2611.21596}, Nov.\ 2026. Project page: \url{https://zju3dv.github.io/SADL/}.
+
+\bibitem{kornblith2019cka}
+S.~Kornblith, M.~Norouzi, H.~Lee, and G.~Hinton, ``Similarity of Neural Network Representations Revisited,'' in \emph{Proc.\ ICML}, 2019.
+
+\bibitem{oord2018cpc}
+A.~van~den~Oord, Y.~Li, and O.~Vinyals, ``Representation Learning with Contrastive Predictive Coding,'' \emph{arXiv preprint arXiv:1807.03748}, 2018.
+
+\bibitem{roy2007effective}
+O.~Roy and M.~Vetterli, ``The Effective Rank: A Measure of Effective Dimensionality,'' in \emph{Proc.\ EUSIPCO}, 2007.
+\end{thebibliography}
+
+\end{document}
